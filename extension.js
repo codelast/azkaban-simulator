@@ -1,6 +1,112 @@
 const vscode = require('vscode');
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+
+// 基于 QuickPick 的 ZIP 文件选择器：
+// - 上下键浏览目录，回车进入目录 / 选中 ZIP 文件
+// - 直接输入路径回车：是目录则进入，是 .zip 文件则选中（支持绝对路径、相对当前目录、~ 开头）
+function pickZipFile(startDir) {
+    const qp = vscode.window.createQuickPick();
+    qp.placeholder = '输入路径回车（目录则进入，ZIP 文件则选中）；或用上下键浏览';
+    qp.matchOnDescription = false;
+    let currentDir = startDir;
+    let done = false;
+
+    async function refresh(dir) {
+        currentDir = dir;
+        qp.busy = true;
+        qp.title = `选择 ZIP 文件 — ${dir}`;
+        const items = [];
+        const parent = path.dirname(dir);
+        if (parent !== dir) {
+            items.push({ label: '..', description: '上级目录', isDir: true, fullPath: parent });
+        }
+        try {
+            const entries = await vscode.workspace.fs.readDirectory(vscode.Uri.file(dir));
+            entries.sort((a, b) => (b[1] - a[1]) || a[0].localeCompare(b[0]));
+            for (const [name, type] of entries) {
+                const isDir = type === vscode.FileType.Directory;
+                const isZip = type === vscode.FileType.File && name.toLowerCase().endsWith('.zip');
+                if (!isDir && !isZip) {
+                    continue;
+                }
+                items.push({
+                    label: name,
+                    description: isDir ? '目录' : 'ZIP 文件',
+                    iconPath: new vscode.ThemeIcon(isDir ? 'folder' : 'file-zip'),
+                    isDir,
+                    fullPath: path.join(dir, name)
+                });
+            }
+        } catch (err) {
+            items.push({ label: `（无法读取目录: ${err.message}）`, alwaysShow: true, noAction: true });
+        }
+        qp.items = items;
+        qp.busy = false;
+    }
+
+    function resolveTyped(typed) {
+        let p = typed.trim();
+        if (!p) {
+            return null;
+        }
+        if (p === '~' || p.startsWith('~/') || p.startsWith('~' + path.sep)) {
+            p = path.join(os.homedir(), p.slice(1));
+        } else if (!path.isAbsolute(p)) {
+            p = path.join(currentDir, p);
+        }
+        return path.normalize(p);
+    }
+
+    return new Promise((resolve) => {
+        qp.onDidAccept(async () => {
+            if (done) {
+                return;
+            }
+            // 优先把输入框内容当作路径处理：存在的目录进入，存在的 .zip 选中
+            const typedPath = resolveTyped(qp.value);
+            if (typedPath) {
+                try {
+                    const st = await vscode.workspace.fs.stat(vscode.Uri.file(typedPath));
+                    if (st.type === vscode.FileType.Directory) {
+                        qp.value = '';
+                        await refresh(typedPath);
+                        return;
+                    }
+                    if (typedPath.toLowerCase().endsWith('.zip')) {
+                        done = true;
+                        qp.hide();
+                        resolve(typedPath);
+                        return;
+                    }
+                } catch (err) {
+                    // 路径不存在，按选中项处理
+                }
+            }
+            const sel = qp.activeItems[0];
+            if (!sel || sel.noAction) {
+                return;
+            }
+            if (sel.isDir) {
+                qp.value = '';
+                await refresh(sel.fullPath);
+            } else {
+                done = true;
+                qp.hide();
+                resolve(sel.fullPath);
+            }
+        });
+        qp.onDidHide(() => {
+            qp.dispose();
+            if (!done) {
+                resolve(undefined);
+            }
+        });
+        refresh(currentDir);
+        qp.show();
+    });
+}
 
 function activate(context) {
     const disposable = vscode.commands.registerCommand('azkabanSimulator.open', () => {
@@ -24,19 +130,18 @@ function activate(context) {
                 }
                 switch (message.type) {
                     case 'selectZip': {
-                        const uris = await vscode.window.showOpenDialog({
-                            canSelectMany: false,
-                            openLabel: '选择 ZIP',
-                            filters: { 'ZIP files': ['zip'] }
-                        });
-                        if (uris && uris.length > 0) {
+                        const startDir = (vscode.workspace.workspaceFolders && vscode.workspace.workspaceFolders[0])
+                            ? vscode.workspace.workspaceFolders[0].uri.fsPath
+                            : os.homedir();
+                        const zipPath = await pickZipFile(startDir);
+                        if (zipPath) {
                             try {
-                                const data = await vscode.workspace.fs.readFile(uris[0]);
+                                const data = await vscode.workspace.fs.readFile(vscode.Uri.file(zipPath));
                                 const base64 = Buffer.from(data).toString('base64');
                                 panel.webview.postMessage({
                                     type: 'zipContent',
                                     base64: base64,
-                                    filename: path.basename(uris[0].fsPath)
+                                    filename: path.basename(zipPath)
                                 });
                             } catch (err) {
                                 vscode.window.showErrorMessage(`读取 ZIP 失败: ${err.message}`);

@@ -169,6 +169,27 @@ Description: Web-based tool for visualizing Azkaban workflows.
     <script>
         // 全局变量
         let currentWorkflow = null;
+        // 所有已渲染的图（用于窗口大小变化时重新自适应）
+        const renderedGraphs = [];
+        let resizeTimer = null;
+        
+        // 重新计算所有图形的缩放与居中，使其始终占满可用宽度
+        function refitAllGraphs() {
+            renderedGraphs.forEach(({ svg, svgGroup, width, height, padding, graphContainer }) => {
+                if (!document.body.contains(graphContainer.node())) return;
+                const containerWidth = graphContainer.node().clientWidth || 1000;
+                const svgWidth = width + 2 * padding;
+                const scale = Math.min(1, (containerWidth - 40) / svgWidth);
+                svg.attr('height', (height * scale + 2 * padding) + 'px');
+                svgGroup.attr('transform',
+                    `translate(${(containerWidth - width * scale) / 2},${padding}) scale(${scale})`);
+            });
+        }
+        
+        window.addEventListener('resize', () => {
+            clearTimeout(resizeTimer);
+            resizeTimer = setTimeout(refitAllGraphs, 100);
+        });
         
         // DOM 元素
         const dropArea = document.getElementById('drop-area');
@@ -261,6 +282,7 @@ Description: Web-based tool for visualizing Azkaban workflows.
                 
                 // 清空容器
                 d3.select('#workflow-container').selectAll('*').remove();
+                renderedGraphs.length = 0;
                 
                 // 显示工作流数量
                 showFileInfo(`成功加载 ${workflows.length} 个workflow`);
@@ -698,22 +720,15 @@ Description: Web-based tool for visualizing Azkaban workflows.
             const { width, height } = g.graph();
             const padding = 20;
             
-            // 设置SVG尺寸为图形尺寸加上内边距
-            const svgWidth = width + 2 * padding;
-            const svgHeight = height + 2 * padding;
-            
             // 设置SVG尺寸
             svg.attr('width', '100%')
-               .attr('height', svgHeight + 'px')
+               .attr('height', (height + 2 * padding) + 'px')
                .style('display', 'block')
                .style('margin', '0 auto');
             
-            // 计算缩放比例以适应容器
-            const containerWidth = graphContainer.node().clientWidth || 1000;
-            const scale = Math.min(1, (containerWidth - 40) / svgWidth);
-            
-            // 应用居中和缩放
-            svgGroup.attr('transform', `translate(${(containerWidth - width * scale) / 2},${padding}) scale(${scale})`);
+            // 记录图形信息，并在容器大小变化时重新自适应
+            renderedGraphs.push({ svg, svgGroup, width, height, padding, graphContainer });
+            refitAllGraphs();
             
             // 添加交互效果
             svg.selectAll('.node')
